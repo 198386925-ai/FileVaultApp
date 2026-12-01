@@ -17,6 +17,9 @@ jobs:
           if [ -n "$XCODE26" ]; then sudo xcode-select -s "$XCODE26/Contents/Developer"; fi
           xcodebuild -version
 
+      - name: Download iOS platform
+        run: sudo xcodebuild -downloadPlatform iOS
+
       - name: Build (unsigned)
         run: |
           xcodebuild -project FileVaultApp.xcodeproj \
