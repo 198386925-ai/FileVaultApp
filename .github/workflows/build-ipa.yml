@@ -17,21 +17,21 @@ jobs:
           if [ -n "$XCODE26" ]; then sudo xcode-select -s "$XCODE26/Contents/Developer"; fi
           xcodebuild -version
 
-      - name: Archive (unsigned)
+      - name: Build (unsigned)
         run: |
           xcodebuild -project FileVaultApp.xcodeproj \
             -scheme FileVaultApp \
             -configuration Release \
             -destination 'generic/platform=iOS' \
-            -archivePath ./build/FileVaultApp.xcarchive \
+            -derivedDataPath ./build/derived \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGN_IDENTITY="" \
-            archive
+            build
 
       - name: Package IPA
         run: |
           mkdir -p Payload
-          cp -r ./build/FileVaultApp.xcarchive/Products/Applications/FileVaultApp.app Payload/
+          cp -r ./build/derived/Build/Products/Release-iphoneos/FileVaultApp.app Payload/
           zip -r FileVaultApp-1.0.0.ipa Payload
           ls -lh FileVaultApp-1.0.0.ipa
 
