@@ -18,7 +18,7 @@
 		38734F938C7B4D3ABD601723 /* ShareSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FE179E3324043E58AA97A60 /* ShareSheetView.swift */; };
 		4621CE9A901A4048BFB4674B /* ShareListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BDBB34A1744476CB8622678 /* ShareListView.swift */; };
 		738F4AAB8B8C4B91B8EF1FE0 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8B8EBB43A85409B95EB1B1F /* SettingsView.swift */; };
-		EC91EE6B46F547E599D197A2 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = EC91EE6B46F547E599D197A2 /* Assets.xcassets */; };
+		6CC9EECC9CCF147B3C316C0C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = EC91EE6B46F547E599D197A2 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -151,7 +151,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				EC91EE6B46F547E599D197A2 /* Assets.xcassets in Resources */,
+				6CC9EECC9CCF147B3C316C0C /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
