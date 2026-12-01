@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import UniformTypeIdentifiers
 
 /// 本地文件库：文件只存在这台手机上，不联网。
@@ -77,6 +78,25 @@ final class FileStore: ObservableObject {
         files.append(contentsOf: imported)
         LocalStore.shared.saveMeta(files)
         loadFiles()
+        // 导入后自动上传到百度网盘（不阻塞导入，失败只提示一次）
+        if BaiduService.shared.isBound && BaiduService.shared.autoUpload {
+            let batch: [(URL, String)] = imported.map {
+                (LocalStore.shared.localURL(for: $0.id, originalName: $0.originalName), $0.originalName)
+            }
+            Task.detached {
+                var failed: [String] = []
+                for (url, name) in batch {
+                    do {
+                        try await BaiduService.shared.uploadFile(localURL: url, filename: name)
+                    } catch {
+                        failed.append(name)
+                    }
+                }
+                if !failed.isEmpty {
+                    NotificationCenter.default.post(name: .baiduBatchUploadFailed, object: failed)
+                }
+            }
+        }
     }
 
     /// 同名时在扩展名前插入 " (2)"、" (3)"……
@@ -126,5 +146,356 @@ final class FileStore: ObservableObject {
     func clearAll() {
         LocalStore.shared.clearAll()
         files = []
+    }
+}
+
+// MARK: - 百度网盘
+
+extension Notification.Name {
+    /// 批量上传到百度网盘失败（object 为 [String] 失败文件名）
+    static let baiduBatchUploadFailed = Notification.Name("baiduBatchUploadFailed")
+}
+
+enum BaiduError: LocalizedError {
+    case message(String)
+    case invalidURL
+    case tokenExpired
+    var errorDescription: String? {
+        switch self {
+        case .message(let m): return m
+        case .invalidURL: return "无效的请求地址"
+        case .tokenExpired: return "百度登录已过期，请重新授权"
+        }
+    }
+}
+
+/// 百度网盘：第三方应用只能进自己的文件夹 /apps/FileVault/，看不到用户网盘里的其他文件。
+/// AppKey/Secret 由用户在设置页填写，只存本机，不写进源码。
+final class BaiduService: @unchecked Sendable {
+    static let shared = BaiduService()
+    private init() {}
+
+    private let remoteDir = "/apps/FileVault"
+    private let chunkSize = 4 * 1024 * 1024
+
+    // MARK: - 本机存储（UserDefaults）
+
+    var appKey: String {
+        get { UserDefaults.standard.string(forKey: "baidu.appKey") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "baidu.appKey") }
+    }
+    var appSecret: String {
+        get { UserDefaults.standard.string(forKey: "baidu.appSecret") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "baidu.appSecret") }
+    }
+    private var accessToken: String {
+        get { UserDefaults.standard.string(forKey: "baidu.accessToken") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "baidu.accessToken") }
+    }
+    private var refreshToken: String {
+        get { UserDefaults.standard.string(forKey: "baidu.refreshToken") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "baidu.refreshToken") }
+    }
+    private var tokenExpiry: Date? {
+        get { UserDefaults.standard.object(forKey: "baidu.tokenExpiry") as? Date }
+        set { UserDefaults.standard.set(newValue, forKey: "baidu.tokenExpiry") }
+    }
+    var boundName: String {
+        get { UserDefaults.standard.string(forKey: "baidu.boundName") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "baidu.boundName") }
+    }
+    var autoUpload: Bool {
+        get { UserDefaults.standard.bool(forKey: "baidu.autoUpload") }
+        set { UserDefaults.standard.set(newValue, forKey: "baidu.autoUpload") }
+    }
+
+    var isBound: Bool { !accessToken.isEmpty }
+
+    func unbind() {
+        accessToken = ""
+        refreshToken = ""
+        tokenExpiry = nil
+        boundName = ""
+    }
+
+    // MARK: - 授权
+
+    func authorizeURL(appKey: String) -> URL? {
+        var comps = URLComponents(string: "https://openapi.baidu.com/oauth/2.0/authorize")
+        comps?.queryItems = [
+            URLQueryItem(name: "response_type", value: "code"),
+            URLQueryItem(name: "client_id", value: appKey),
+            URLQueryItem(name: "redirect_uri", value: "oob"),
+            URLQueryItem(name: "scope", value: "basic,netdisk"),
+        ]
+        return comps?.url
+    }
+
+    private struct BaiduTokenResp: Decodable {
+        let access_token: String
+        let refresh_token: String?
+        let expires_in: Int
+    }
+    private struct BaiduTokenErrorResp: Decodable {
+        let error: String?
+        let error_description: String?
+    }
+
+    private func postToken(params: [String: String]) async throws -> BaiduTokenResp {
+        guard let url = URL(string: "https://openapi.baidu.com/oauth/2.0/token") else {
+            throw BaiduError.invalidURL
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        let body = params.map { "\($0.key)=\($0.value.formEncoded)" }.joined(separator: "&")
+        req.httpBody = body.data(using: .utf8)
+        let (data, response) = try await URLSession.shared.data(for: req)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            let err = try? JSONDecoder().decode(BaiduTokenErrorResp.self, from: data)
+            throw BaiduError.message(err?.error_description ?? err?.error ?? "授权失败（HTTP \(http.statusCode)）")
+        }
+        return try JSONDecoder().decode(BaiduTokenResp.self, from: data)
+    }
+
+    /// 用 oob 授权码换 token，成功后拉取账号名
+    func exchangeCode(_ code: String) async throws {
+        let token = try await postToken(params: [
+            "grant_type": "authorization_code",
+            "code": code,
+            "client_id": appKey,
+            "client_secret": appSecret,
+            "redirect_uri": "oob",
+        ])
+        accessToken = token.access_token
+        if let rt = token.refresh_token, !rt.isEmpty { refreshToken = rt }
+        tokenExpiry = Date().addingTimeInterval(TimeInterval(token.expires_in))
+        boundName = try await userInfo()
+    }
+
+    func refreshAccessToken() async throws {
+        let token = try await postToken(params: [
+            "grant_type": "refresh_token",
+            "refresh_token": refreshToken,
+            "client_id": appKey,
+            "client_secret": appSecret,
+        ])
+        accessToken = token.access_token
+        if let rt = token.refresh_token, !rt.isEmpty { refreshToken = rt }
+        tokenExpiry = Date().addingTimeInterval(TimeInterval(token.expires_in))
+    }
+
+    private func validAccessToken() async throws -> String {
+        guard !accessToken.isEmpty else { throw BaiduError.message("未绑定百度网盘") }
+        if let expiry = tokenExpiry, Date() >= expiry {
+            try await refreshAccessToken()
+        }
+        guard !accessToken.isEmpty else { throw BaiduError.message("未绑定百度网盘") }
+        return accessToken
+    }
+
+    private struct BaiduUInfoResp: Decodable {
+        let errno: Int
+        let baidu_name: String?
+        let netdisk_name: String?
+    }
+
+    func userInfo() async throws -> String {
+        let token = try await validAccessToken()
+        var comps = URLComponents(string: "https://pan.baidu.com/rest/2.0/xpan/nas")
+        comps?.queryItems = [
+            URLQueryItem(name: "method", value: "uinfo"),
+            URLQueryItem(name: "access_token", value: token),
+        ]
+        guard let url = comps?.url else { throw BaiduError.invalidURL }
+        let (data, _) = try await URLSession.shared.data(from: url)
+        let info = try JSONDecoder().decode(BaiduUInfoResp.self, from: data)
+        if info.errno == 111 { throw BaiduError.tokenExpired }
+        guard info.errno == 0 else { throw BaiduError.message("获取账号失败（errno \(info.errno)）") }
+        return info.baidu_name ?? info.netdisk_name ?? "百度用户"
+    }
+
+    // MARK: - 上传
+
+    /// token 过期（errno 111）时刷新一次再重试
+    private func performWithTokenRefresh<T>(_ work: (String) async throws -> T) async throws -> T {
+        let token = try await validAccessToken()
+        do {
+            return try await work(token)
+        } catch BaiduError.tokenExpired {
+            try await refreshAccessToken()
+            return try await work(accessToken)
+        }
+    }
+
+    /// 上传一个本地文件到 /apps/FileVault/<filename>（预上传 → 分片上传 → 创建文件）
+    func uploadFile(localURL: URL, filename: String) async throws {
+        let remotePath = "\(remoteDir)/\(filename)"
+        let size = fileSize(of: localURL)
+        let blockList = try chunkMD5s(of: localURL, size: size)
+        let blockListJSON = jsonString(blockList)
+        try await performWithTokenRefresh { token in
+            // 预上传；返回 nil 表示秒传成功，文件已在网盘
+            guard let uploadID = try await precreate(path: remotePath, size: size, blockListJSON: blockListJSON, token: token) else {
+                return
+            }
+            for (i, md5) in blockList.enumerated() {
+                let chunk = try chunkData(of: localURL, index: i, size: size)
+                try await uploadChunk(path: remotePath, uploadID: uploadID, partseq: i, data: chunk, md5: md5, token: token)
+            }
+            try await createFile(path: remotePath, size: size, uploadID: uploadID, blockListJSON: blockListJSON, token: token)
+        }
+    }
+
+    private struct PrecreateResp: Decodable {
+        let errno: Int
+        let uploadid: String?
+        let return_type: Int?
+    }
+
+    /// 预上传；返回 uploadid，秒传时返回 nil
+    private func precreate(path: String, size: Int64, blockListJSON: String, token: String) async throws -> String? {
+        var comps = URLComponents(string: "https://pan.baidu.com/rest/2.0/xpan/file")
+        comps?.queryItems = [
+            URLQueryItem(name: "method", value: "precreate"),
+            URLQueryItem(name: "access_token", value: token),
+        ]
+        guard let url = comps?.url else { throw BaiduError.invalidURL }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        let body = "path=\(path.formEncoded)&size=\(size)&isdir=0&autoinit=1&rtype=1&block_list=\(blockListJSON.formEncoded)"
+        req.httpBody = body.data(using: .utf8)
+        let (data, _) = try await URLSession.shared.data(for: req)
+        let resp = try JSONDecoder().decode(PrecreateResp.self, from: data)
+        if resp.errno == 111 { throw BaiduError.tokenExpired }
+        guard resp.errno == 0 else {
+            throw BaiduError.message("预上传失败（errno \(resp.errno)）")
+        }
+        if resp.return_type == 2 { return nil }
+        guard let uploadid = resp.uploadid else {
+            throw BaiduError.message("预上传失败（无 uploadid）")
+        }
+        return uploadid
+    }
+
+    private struct UploadChunkResp: Decodable {
+        let md5: String?
+        let errno: Int?
+        let error_code: Int?
+        let error_msg: String?
+    }
+
+    /// 上传一个 4MB 分片（multipart/form-data，字段名 file）
+    private func uploadChunk(path: String, uploadID: String, partseq: Int, data: Data, md5: String, token: String) async throws {
+        var comps = URLComponents(string: "https://d.pcs.baidu.com/rest/2.0/pcs/superfile2")
+        comps?.queryItems = [
+            URLQueryItem(name: "method", value: "upload"),
+            URLQueryItem(name: "access_token", value: token),
+            URLQueryItem(name: "partseq", value: "\(partseq)"),
+            URLQueryItem(name: "path", value: path),
+            URLQueryItem(name: "uploadid", value: uploadID),
+            URLQueryItem(name: "type", value: "tmpfile"),
+        ]
+        guard let url = comps?.url else { throw BaiduError.invalidURL }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        let boundary = "FileVault-\(UUID().uuidString)"
+        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        let safeName = (path as NSString).lastPathComponent.replacingOccurrences(of: "\"", with: "_")
+        var body = Data()
+        body.append("--\(boundary)\r\n".data(using: .utf8)!)
+        body.append("Content-Disposition: form-data; name=\"file\"; filename=\"\(safeName)\"\r\n".data(using: .utf8)!)
+        body.append("Content-Type: application/octet-stream\r\n\r\n".data(using: .utf8)!)
+        body.append(data)
+        body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
+        req.httpBody = body
+        let (respData, _) = try await URLSession.shared.data(for: req)
+        let resp = try JSONDecoder().decode(UploadChunkResp.self, from: respData)
+        if resp.errno == 111 || resp.error_code == 111 { throw BaiduError.tokenExpired }
+        if let code = resp.error_code, code != 0 {
+            throw BaiduError.message("上传分片失败（\(resp.error_msg ?? "error \(code)")）")
+        }
+        guard let got = resp.md5, got.lowercased() == md5.lowercased() else {
+            throw BaiduError.message("分片校验失败")
+        }
+    }
+
+    private struct CreateResp: Decodable {
+        let errno: Int
+        let fs_id: Int64?
+    }
+
+    /// 创建文件（合并分片）；返回即成功
+    private func createFile(path: String, size: Int64, uploadID: String, blockListJSON: String, token: String) async throws {
+        var comps = URLComponents(string: "https://pan.baidu.com/rest/2.0/xpan/file")
+        comps?.queryItems = [
+            URLQueryItem(name: "method", value: "create"),
+            URLQueryItem(name: "access_token", value: token),
+        ]
+        guard let url = comps?.url else { throw BaiduError.invalidURL }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        let body = "path=\(path.formEncoded)&size=\(size)&isdir=0&uploadid=\(uploadID.formEncoded)&block_list=\(blockListJSON.formEncoded)&rtype=1"
+        req.httpBody = body.data(using: .utf8)
+        let (data, _) = try await URLSession.shared.data(for: req)
+        let resp = try JSONDecoder().decode(CreateResp.self, from: data)
+        if resp.errno == 111 { throw BaiduError.tokenExpired }
+        guard resp.errno == 0, resp.fs_id != nil else {
+            throw BaiduError.message("创建文件失败（errno \(resp.errno)）")
+        }
+    }
+
+    // MARK: - 分片工具（流式读文件，内存只占一个分片）
+
+    private func fileSize(of url: URL) -> Int64 {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
+    }
+
+    private func chunkCount(size: Int64) -> Int {
+        size <= 0 ? 1 : Int((size + Int64(chunkSize) - 1) / Int64(chunkSize))
+    }
+
+    private func md5Hex(of data: Data) -> String {
+        Insecure.MD5.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 流式读一遍文件，算出每个分片的 MD5
+    private func chunkMD5s(of url: URL, size: Int64) throws -> [String] {
+        guard let handle = try? FileHandle(forReadingFrom: url) else {
+            throw BaiduError.message("无法读取文件")
+        }
+        defer { try? handle.close() }
+        var md5s: [String] = []
+        for _ in 0..<chunkCount(size: size) {
+            md5s.append(md5Hex(of: handle.readData(ofLength: chunkSize)))
+        }
+        return md5s
+    }
+
+    /// 读出第 i 个分片的数据
+    private func chunkData(of url: URL, index: Int, size: Int64) throws -> Data {
+        guard let handle = try? FileHandle(forReadingFrom: url) else {
+            throw BaiduError.message("无法读取文件")
+        }
+        defer { try? handle.close() }
+        try handle.seek(toOffset: UInt64(index * chunkSize))
+        return handle.readData(ofLength: chunkSize)
+    }
+
+    private func jsonString(_ array: [String]) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: array),
+              let s = String(data: data, encoding: .utf8) else { return "[]" }
+        return s
+    }
+}
+
+private extension String {
+    /// form-urlencoded 的值：只留字母数字和 -._~，其余全部百分号编码
+    var formEncoded: String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return addingPercentEncoding(withAllowedCharacters: allowed) ?? self
     }
 }

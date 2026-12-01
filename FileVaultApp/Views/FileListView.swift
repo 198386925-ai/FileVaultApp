@@ -15,6 +15,7 @@ struct FileListView: View {
     @State private var deleteFile: FileItem?
     @State private var toast: String?
     @State private var sortOrder: SortOrder = .newest
+    @State private var baiduFailedNames: [String]?
 
     private enum SortOrder: String, CaseIterable {
         case newest = "最新在前"
@@ -138,6 +139,19 @@ struct FileListView: View {
                 }
             } message: {
                 Text("删除后文件将从手机中彻底移除，无法恢复。")
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .baiduBatchUploadFailed)) { note in
+                if let names = note.object as? [String] {
+                    baiduFailedNames = names
+                }
+            }
+            .alert("上传到百度网盘失败", isPresented: Binding(
+                get: { baiduFailedNames != nil },
+                set: { if !$0 { baiduFailedNames = nil } }
+            )) {
+                Button("知道了", role: .cancel) { baiduFailedNames = nil }
+            } message: {
+                Text((baiduFailedNames ?? []).joined(separator: "\n"))
             }
             .overlay(alignment: .bottom) {
                 if let toast = toast {
