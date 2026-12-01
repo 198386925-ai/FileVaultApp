@@ -203,7 +203,7 @@ final class APIService: ObservableObject {
 
     /// 带上传进度
     private func uploadRequest(_ req: URLRequest, progress: ((Double) -> Void)?) async throws -> Data {
-        let data = try await withCheckedThrowingContinuation<Data, Error> { continuation in
+        let data: Data = try await withCheckedThrowingContinuation { continuation in
             let task = URLSession.shared.uploadTask(with: req, from: req.httpBody) { data, response, error in
                 if let error = error { continuation.resume(throwing: error); return }
                 guard let http = response as? HTTPURLResponse else {
