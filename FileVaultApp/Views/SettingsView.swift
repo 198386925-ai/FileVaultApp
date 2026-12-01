@@ -229,6 +229,21 @@ struct SettingsView: View {
                         Spacer()
                         Text("/apps/FileVault").font(.caption2).foregroundStyle(.secondary)
                     }
+                    NavigationLink {
+                        BaiduFilesView()
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "cloud")
+                                .frame(width: 22)
+                                .foregroundStyle(Color.accentColor)
+                            Text("查看网盘文件").font(.subheadline)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .buttonStyle(.plain)
                     Toggle("导入时自动上传到百度网盘", isOn: $autoUpload)
                         .font(.subheadline)
                         .onChange(of: autoUpload) { _, newValue in
@@ -260,7 +275,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 7) {
             Text("关于").font(.subheadline.weight(.semibold)).padding(.leading, 4)
             VStack(spacing: 0) {
-                infoRow(icon: "info.circle", title: "版本", value: "1.0.3 · iOS 26")
+                infoRow(icon: "info.circle", title: "版本", value: "1.0.4 · iOS 26")
             }
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
 
@@ -282,5 +297,152 @@ struct SettingsView: View {
             Text(value).font(.caption2).foregroundStyle(.secondary)
         }
         .padding(.vertical, 11).padding(.horizontal, 14)
+    }
+}
+
+/// 网盘文件列表（/apps/FileVault/）：点一行下载回手机，左滑删除网盘文件
+struct BaiduFilesView: View {
+    @EnvironmentObject var store: FileStore
+
+    @State private var items: [BaiduFileItem] = []
+    @State private var isLoading = false
+    @State private var loadError: String?
+    @State private var downloadingIDs: Set<Int64> = []
+    @State private var deleteTarget: BaiduFileItem?
+    @State private var toast: String?
+    @State private var alertError: String?
+
+    var body: some View {
+        Group {
+            if isLoading && items.isEmpty {
+                ProgressView("正在加载网盘文件…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let loadError = loadError, items.isEmpty {
+                ContentUnavailableView(
+                    "加载失败",
+                    systemImage: "exclamationmark.icloud",
+                    description: Text(loadError)
+                )
+            } else if items.isEmpty {
+                ContentUnavailableView(
+                    "网盘里还没有文件",
+                    systemImage: "cloud",
+                    description: Text("导入文件并打开自动上传，或直接在百度网盘里传到 /apps/FileVault/")
+                )
+            } else {
+                List {
+                    ForEach(items) { item in
+                        Button {
+                            download(item)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "doc")
+                                    .frame(width: 22)
+                                    .foregroundStyle(Color.accentColor)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.filename)
+                                        .font(.subheadline)
+                                        .lineLimit(1)
+                                    HStack(spacing: 3) {
+                                        Text(item.formattedSize)
+                                        Text("·")
+                                        Text(item.formattedDate)
+                                    }
+                                    .font(.caption2).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if downloadingIDs.contains(item.fs_id) {
+                                    ProgressView()
+                                } else {
+                                    Image(systemName: "arrow.down.circle")
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(downloadingIDs.contains(item.fs_id))
+                    }
+                    .onDelete { indexSet in
+                        if let index = indexSet.first {
+                            deleteTarget = items[index]
+                        }
+                    }
+                }
+                .listStyle(.insetGrouped)
+            }
+        }
+        .navigationTitle("网盘文件")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await reload() }
+        .refreshable { await reload() }
+        .alert("删除网盘文件", isPresented: Binding(
+            get: { deleteTarget != nil },
+            set: { if !$0 { deleteTarget = nil } }
+        )) {
+            Button("取消", role: .cancel) { deleteTarget = nil }
+            Button("删除", role: .destructive) {
+                if let target = deleteTarget {
+                    Task { await deleteFile(target) }
+                }
+                deleteTarget = nil
+            }
+        } message: {
+            Text("确定要删除网盘里的这个文件吗？手机本地的文件不会动。")
+        }
+        .alert("出错了", isPresented: Binding(
+            get: { alertError != nil },
+            set: { if !$0 { alertError = nil } }
+        )) {
+            Button("知道了", role: .cancel) { alertError = nil }
+        } message: {
+            Text(alertError ?? "")
+        }
+        .overlay(alignment: .bottom) {
+            if let toast = toast {
+                Text(toast)
+                    .font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.bottom, 16)
+                    .onAppear { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.toast = nil } }
+            }
+        }
+    }
+
+    private func reload() async {
+        isLoading = true
+        do {
+            items = try await BaiduService.shared.listFiles()
+            loadError = nil
+        } catch {
+            loadError = error.localizedDescription
+        }
+        isLoading = false
+    }
+
+    private func download(_ item: BaiduFileItem) {
+        guard !downloadingIDs.contains(item.fs_id) else { return }
+        downloadingIDs.insert(item.fs_id)
+        Task {
+            do {
+                let data = try await BaiduService.shared.downloadData(fsID: item.fs_id)
+                let saved = store.addLocalFile(data: data, name: item.filename)
+                downloadingIDs.remove(item.fs_id)
+                toast = "已下载到本地：\(saved.originalName)"
+            } catch {
+                downloadingIDs.remove(item.fs_id)
+                alertError = "下载失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func deleteFile(_ item: BaiduFileItem) async {
+        do {
+            try await BaiduService.shared.deleteRemoteFile(filename: item.filename)
+            items.removeAll { $0.fs_id == item.fs_id }
+            toast = "已删除网盘文件"
+        } catch {
+            alertError = "删除失败：\(error.localizedDescription)"
+        }
     }
 }

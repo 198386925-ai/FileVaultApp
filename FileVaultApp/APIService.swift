@@ -99,6 +99,29 @@ final class FileStore: ObservableObject {
         }
     }
 
+    /// 把下载好的数据存为本地文件（同名自动加 " (2)"），返回新建的 FileItem
+    func addLocalFile(data: Data, name: String) -> FileItem {
+        let ext = (name as NSString).pathExtension.lowercased()
+        let deduped = dedupedName(name, in: files)
+        let id = UUID().uuidString
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let item = FileItem(
+            id: id,
+            originalName: deduped,
+            storedName: ext.isEmpty ? id : "\(id).\(ext)",
+            size: Int64(data.count),
+            mimeType: FileTypeHelper.mimeType(forExtension: ext),
+            uploadedAt: formatter.string(from: Date()),
+            category: FileTypeHelper.category(forExtension: ext)
+        )
+        LocalStore.shared.saveLocal(fileID: id, originalName: deduped, data: data)
+        files.append(item)
+        LocalStore.shared.saveMeta(files)
+        loadFiles()
+        return item
+    }
+
     /// 同名时在扩展名前插入 " (2)"、" (3)"……
     private func dedupedName(_ name: String, in existing: [FileItem]) -> String {
         let taken = Set(existing.map { $0.originalName })
@@ -166,6 +189,22 @@ enum BaiduError: LocalizedError {
         case .invalidURL: return "无效的请求地址"
         case .tokenExpired: return "百度登录已过期，请重新授权"
         }
+    }
+}
+
+/// 网盘里的一个文件（/apps/FileVault/ 下）
+struct BaiduFileItem: Identifiable {
+    let fs_id: Int64
+    let filename: String
+    let size: Int64
+    let mtime: Date
+    var id: Int64 { fs_id }
+
+    var formattedSize: String { LocalStore.formatBytes(size) }
+    var formattedDate: String {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd HH:mm"
+        return df.string(from: mtime)
     }
 }
 
@@ -444,6 +483,126 @@ final class BaiduService: @unchecked Sendable {
         if resp.errno == 111 { throw BaiduError.tokenExpired }
         guard resp.errno == 0, resp.fs_id != nil else {
             throw BaiduError.message("创建文件失败（errno \(resp.errno)）")
+        }
+    }
+
+    // MARK: - 网盘文件列表 / 下载 / 删除
+
+    private struct BaiduListResp: Decodable {
+        let errno: Int
+        let list: [BaiduListEntry]?
+        struct BaiduListEntry: Decodable {
+            let fs_id: Int64
+            let server_filename: String
+            let size: Int64?
+            let server_mtime: Int
+            let isdir: Int
+        }
+    }
+
+    /// 列出 /apps/FileVault/ 里的文件（最新在前；不含子文件夹）
+    func listFiles() async throws -> [BaiduFileItem] {
+        try await performWithTokenRefresh { token in
+            var comps = URLComponents(string: "https://pan.baidu.com/rest/2.0/xpan/file")
+            comps?.queryItems = [
+                URLQueryItem(name: "method", value: "list"),
+                URLQueryItem(name: "access_token", value: token),
+                URLQueryItem(name: "dir", value: remoteDir),
+                URLQueryItem(name: "order", value: "time"),
+                URLQueryItem(name: "desc", value: "1"),
+                URLQueryItem(name: "limit", value: "100"),
+            ]
+            guard let url = comps?.url else { throw BaiduError.invalidURL }
+            let (data, _) = try await URLSession.shared.data(from: url)
+            let resp = try JSONDecoder().decode(BaiduListResp.self, from: data)
+            if resp.errno == 111 { throw BaiduError.tokenExpired }
+            // 目录还没建过（一次都没传过）时按空列表算
+            if resp.errno == 31034 { return [] }
+            guard resp.errno == 0 else {
+                throw BaiduError.message("获取网盘文件失败（errno \(resp.errno)）")
+            }
+            let items = (resp.list ?? []).filter { $0.isdir == 0 }.map {
+                BaiduFileItem(
+                    fs_id: $0.fs_id,
+                    filename: $0.server_filename,
+                    size: $0.size ?? 0,
+                    mtime: Date(timeIntervalSince1970: TimeInterval($0.server_mtime))
+                )
+            }
+            return items.sorted { $0.mtime > $1.mtime }
+        }
+    }
+
+    private struct BaiduFilemetasResp: Decodable {
+        let errno: Int
+        let info: [BaiduFilemeta]?
+        struct BaiduFilemeta: Decodable {
+            let dlink: String?
+        }
+    }
+
+    /// 取文件的下载直链（dlink 自带 access_token）
+    private func downloadLink(fsID: Int64) async throws -> URL {
+        try await performWithTokenRefresh { token in
+            var comps = URLComponents(string: "https://pan.baidu.com/rest/2.0/xpan/multimedia")
+            comps?.queryItems = [
+                URLQueryItem(name: "method", value: "filemetas"),
+                URLQueryItem(name: "access_token", value: token),
+                URLQueryItem(name: "fsids", value: "[\(fsID)]"),
+                URLQueryItem(name: "dlink", value: "1"),
+            ]
+            guard let url = comps?.url else { throw BaiduError.invalidURL }
+            let (data, _) = try await URLSession.shared.data(from: url)
+            let resp = try JSONDecoder().decode(BaiduFilemetasResp.self, from: data)
+            if resp.errno == 111 { throw BaiduError.tokenExpired }
+            guard resp.errno == 0 else {
+                throw BaiduError.message("获取下载链接失败（errno \(resp.errno)）")
+            }
+            guard let dlink = resp.info?.first?.dlink, let dlURL = URL(string: dlink) else {
+                throw BaiduError.message("获取下载链接失败")
+            }
+            return dlURL
+        }
+    }
+
+    /// 下载网盘文件的数据（流式读；非会员百度会限速，大文件会慢）
+    func downloadData(fsID: Int64) async throws -> Data {
+        let url = try await downloadLink(fsID: fsID)
+        var req = URLRequest(url: url)
+        req.setValue("pan.baidu.com", forHTTPHeaderField: "User-Agent")
+        let (bytes, _) = try await URLSession.shared.bytes(for: req)
+        var data = Data()
+        for try await chunk in bytes {
+            data.append(chunk)
+        }
+        return data
+    }
+
+    private struct BaiduDeleteResp: Decodable {
+        let errno: Int
+    }
+
+    /// 删除网盘里的文件（只删百度，不动手机本地）
+    func deleteRemoteFile(filename: String) async throws {
+        try await performWithTokenRefresh { token in
+            var comps = URLComponents(string: "https://pan.baidu.com/rest/2.0/xpan/file")
+            comps?.queryItems = [
+                URLQueryItem(name: "method", value: "filemanager"),
+                URLQueryItem(name: "access_token", value: token),
+                URLQueryItem(name: "opera", value: "delete"),
+            ]
+            guard let url = comps?.url else { throw BaiduError.invalidURL }
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+            let filelistJSON = jsonString(["\(remoteDir)/\(filename)"])
+            req.httpBody = "async=0&filelist=\(filelistJSON.formEncoded)".data(using: .utf8)
+            let (data, _) = try await URLSession.shared.data(for: req)
+            let resp = try JSONDecoder().decode(BaiduDeleteResp.self, from: data)
+            if resp.errno == 111 { throw BaiduError.tokenExpired }
+            guard resp.errno == 0 else {
+                throw BaiduError.message("删除失败（errno \(resp.errno)）")
+            }
         }
     }
 
