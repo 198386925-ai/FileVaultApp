@@ -15,7 +15,7 @@ final class APIService: ObservableObject {
 
     private init() {
         // 启动时先加载本地缓存，保证离线也能看到文件
-        if let cached = LocalStore.shared.loadMeta([FileItem].self) {
+        if let cached = LocalStore.shared.loadMeta(FileItem.self) {
             files = cached
         }
     }
@@ -43,7 +43,7 @@ final class APIService: ObservableObject {
         } catch {
             offlineMode = true
             if files.isEmpty {
-                files = LocalStore.shared.loadMeta([FileItem].self) ?? []
+                files = LocalStore.shared.loadMeta(FileItem.self) ?? []
             }
             lastError = error.localizedDescription
         }
@@ -164,10 +164,7 @@ final class APIService: ObservableObject {
         var req = URLRequest(url: url("/api/shares"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONEncoder().encode([
-            "fileId": file.id,
-            "expiresIn": expiresInHours
-        ])
+        req.httpBody = try JSONEncoder().encode(CreateShareBody(fileId: file.id, expiresIn: expiresInHours))
         let data = try await request(req)
         let resp = try JSONDecoder().decode(ShareCreateResponse.self, from: data)
         await loadShares()
@@ -206,7 +203,7 @@ final class APIService: ObservableObject {
 
     /// 带上传进度
     private func uploadRequest(_ req: URLRequest, progress: ((Double) -> Void)?) async throws -> Data {
-        let (data, response) = try await withCheckedThrowingContinuation { continuation in
+        let data = try await withCheckedThrowingContinuation<Data, Error> { continuation in
             let task = URLSession.shared.uploadTask(with: req, from: req.httpBody) { data, response, error in
                 if let error = error { continuation.resume(throwing: error); return }
                 guard let http = response as? HTTPURLResponse else {
@@ -232,6 +229,7 @@ final class APIService: ObservableObject {
 // MARK: - 响应包装
 
 private struct FileListResponse: Codable { let files: [FileItem] }
+private struct CreateShareBody: Encodable { let fileId: String; let expiresIn: Int }
 private struct ShareListResponse: Codable { let shares: [ShareItem] }
 
 // MARK: - 错误 & 进度观察
@@ -261,7 +259,8 @@ private final class ObservationToken: NSObject {
 
     func start() {
         observation = task.observe(\.countOfBytesSent) { [weak self] task, _ in
-            guard let total = task.countOfBytesExpectedToSend, total > 0 else { return }
+            let total = task.countOfBytesExpectedToSend
+            guard total > 0 else { return }
             let pct = Double(task.countOfBytesSent) / Double(total)
             DispatchQueue.main.async { self?.handler(pct) }
         }
