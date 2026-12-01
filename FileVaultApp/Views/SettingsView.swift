@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject var store: FileStore
+    @Environment(\.colorScheme) private var colorScheme
     @State private var showClearConfirm = false
     @State private var showExportSheet = false
 
@@ -19,6 +20,23 @@ struct SettingsView: View {
     @State private var showUnbindConfirm = false
     @State private var showAutoUploadTip = false
 
+    /// YHub 纸底：浅色 #EDEDED，深色 #111111
+    private var paperColor: Color {
+        colorScheme == .dark
+            ? Color(red: 17/255, green: 17/255, blue: 17/255)
+            : Color(red: 237/255, green: 237/255, blue: 237/255)
+    }
+
+    /// YHub 风格卡片：毛玻璃 + 白罩，圆角 20，无阴影
+    private var yhubCardBackground: some View {
+        RoundedRectangle(cornerRadius: 20)
+            .fill(.regularMaterial)
+            .overlay(
+                RoundedRectangle(cornerRadius: 20)
+                    .fill(.white.opacity(colorScheme == .dark ? 0.08 : 0.55))
+            )
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -32,6 +50,7 @@ struct SettingsView: View {
                 .padding(.top, 4)
                 .padding(.bottom, 20)
             }
+            .background(paperColor)
             .navigationTitle("设置")
             .sheet(isPresented: $showExportSheet) {
                 ActivityView(items: store.files.map { store.localURL(for: $0) })
@@ -97,7 +116,7 @@ struct SettingsView: View {
             }
         }
         .padding(14)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+        .background(yhubCardBackground)
     }
 
     // MARK: - 存储管理
@@ -132,7 +151,7 @@ struct SettingsView: View {
                 }
                 .buttonStyle(.plain)
             }
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+            .background(yhubCardBackground)
         }
     }
 
@@ -259,7 +278,7 @@ struct SettingsView: View {
                 }
             }
             .padding(14)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+            .background(yhubCardBackground)
             Text("AppKey 和 SecretKey 只保存在这台手机上，不会上传。")
                 .font(.caption2).foregroundStyle(.secondary)
                 .padding(.horizontal, 4)
@@ -274,7 +293,7 @@ struct SettingsView: View {
             VStack(spacing: 0) {
                 infoRow(icon: "info.circle", title: "版本", value: "1.0.5 · iOS 26")
             }
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+            .background(yhubCardBackground)
 
             Text("卸载 App 会删除全部文件，重要文件请先备份到 iCloud 或电脑。")
                 .font(.caption2).foregroundStyle(.secondary)
