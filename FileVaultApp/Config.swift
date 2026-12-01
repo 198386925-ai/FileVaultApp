@@ -10,14 +10,8 @@ enum Theme {
     static let paper  = Color(white: 0.96)  // 极浅灰，卡片底
 }
 
-/// 应用配置 —— 连接你的「文件保险箱」后端
+/// 应用配置 —— 本地版：文件只存在这台手机上，没有服务器
 enum Config {
-    /// 后端服务地址（发布后的公网域名，结尾不要带 /）
-    static let baseURL = "https://ab45febb95def9211.app.workbuddy.host"
-
-    /// 访问凭据（sharecode），网关鉴权用。换链接时改这里即可。
-    static let shareCode = "CFURPM3FKT"
-
     /// App 名称
     static let appName = "文件保险箱"
 }

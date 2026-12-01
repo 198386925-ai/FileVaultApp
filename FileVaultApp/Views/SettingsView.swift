@@ -1,16 +1,8 @@
 import SwiftUI
 
 struct SettingsView: View {
-    @EnvironmentObject var api: APIService
-    @State private var cacheSize: Int64 = 0
-    @State private var cachedCount = 0
+    @EnvironmentObject var store: FileStore
     @State private var showClearConfirm = false
-
-    private var cacheProgress: Double {
-        let total = api.stats?.totalFiles ?? 0
-        guard total > 0 else { return 0 }
-        return min(1, Double(cachedCount) / Double(total))
-    }
 
     var body: some View {
         NavigationStack {
@@ -19,9 +11,8 @@ struct SettingsView: View {
                     Text("设置")
                         .font(.title.weight(.bold))
 
-                    overviewCard
-                    cacheSection
-                    serverSection
+                    storageCard
+                    storageSection
                     aboutSection
                 }
                 .padding(.horizontal, 14)
@@ -29,73 +20,57 @@ struct SettingsView: View {
                 .padding(.bottom, 20)
             }
             .navigationTitle("设置")
-            .onAppear { refreshCache() }
-            .alert("清空本地缓存", isPresented: $showClearConfirm) {
+            .alert("清空全部文件", isPresented: $showClearConfirm) {
                 Button("取消", role: .cancel) {}
-                Button("清空") {
-                    LocalStore.shared.clearAll()
-                    refreshCache()
-                    Task { await api.loadFiles() }
+                Button("清空", role: .destructive) {
+                    store.clearAll()
                 }
             } message: {
-                Text("仅删除手机本地缓存，服务器上的文件不受影响。清空后离线将无法打开这些文件。")
+                Text("将删除 App 内的全部文件，此操作无法恢复。")
             }
         }
     }
 
-    // MARK: - 离线缓存概览卡
-    private var overviewCard: some View {
+    // MARK: - 本地文件概览卡
+    private var storageCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                Image(systemName: "arrow.down.circle.fill")
+                Image(systemName: "internaldrive")
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(.white)
                     .frame(width: 38, height: 38)
-                    .glassEffect(.regular.tint(Theme.slate), in: .circle)
+                    .background(.regularMaterial, in: Circle())
+                    .overlay(Circle().fill(Theme.slate.opacity(0.3)))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("本地离线缓存").font(.subheadline.weight(.semibold))
-                    Text("链接失效或没网络，已缓存文件照样能打开、能分享")
+                    Text("本地文件").font(.subheadline.weight(.semibold))
+                    Text("文件只存在这台手机上，卸载 App 会一并删除")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
 
-            VStack(alignment: .leading, spacing: 5) {
-                HStack {
-                    Text("缓存进度").font(.caption2).foregroundStyle(.secondary)
-                    Spacer()
-                    Text("\(cachedCount) / \(api.stats?.totalFiles ?? 0) 个")
-                        .font(.caption2.weight(.semibold))
-                }
-                ProgressView(value: cacheProgress)
-                    .tint(Theme.ink)
-                HStack {
-                    Label("\(LocalStore.formatBytes(cacheSize)) 已占用", systemImage: "internaldrive")
-                    Spacer()
-                    if api.offlineMode {
-                        Label("离线模式", systemImage: "wifi.slash").foregroundStyle(Theme.gray)
-                    } else {
-                        Label("已连接", systemImage: "wifi").foregroundStyle(Theme.slate)
-                    }
-                }
-                .font(.caption2).foregroundStyle(.secondary)
+            HStack {
+                Text("共 \(store.totalFiles) 个文件").font(.caption2).foregroundStyle(.secondary)
+                Spacer()
+                Text("占用 \(store.totalSizeFormatted)").font(.caption2.weight(.semibold))
             }
         }
         .padding(14)
-        .glassEffect(.regular, in: .rect(cornerRadius: 18))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
     }
 
-    // MARK: - 缓存管理
-    private var cacheSection: some View {
+    // MARK: - 存储管理
+    private var storageSection: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text("缓存管理").font(.subheadline.weight(.semibold)).padding(.leading, 4)
+            Text("存储管理").font(.subheadline.weight(.semibold)).padding(.leading, 4)
             VStack(spacing: 0) {
-                infoRow(icon: "internaldrive", title: "已缓存文件",
-                        value: "\(cachedCount) 个 · \(LocalStore.formatBytes(cacheSize))")
+                infoRow(icon: "internaldrive", title: "本地文件",
+                        value: "\(store.totalFiles) 个 · \(store.totalSizeFormatted)")
                 Divider().padding(.leading, 46)
                 Button {
                     showClearConfirm = true
                 } label: {
-                    Label("清空本地缓存", systemImage: "trash")
+                    Label("清空全部文件", systemImage: "trash")
+                        .foregroundStyle(.red)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, 11)
                         .padding(.horizontal, 14)
@@ -103,25 +78,7 @@ struct SettingsView: View {
                 }
                 .buttonStyle(.plain)
             }
-            .glassEffect(.regular, in: .rect(cornerRadius: 16))
-        }
-    }
-
-    // MARK: - 服务器
-    private var serverSection: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text("服务器").font(.subheadline.weight(.semibold)).padding(.leading, 4)
-            VStack(spacing: 0) {
-                infoRow(icon: "wifi", title: "连接状态",
-                        value: api.offlineMode ? "离线模式" : "已连接")
-                Divider().padding(.leading, 46)
-                infoRow(icon: "server.rack", title: "服务器文件",
-                        value: "\(api.stats?.totalFiles ?? 0) 个 · \(api.stats?.totalSizeFormatted ?? "0 B")")
-                Divider().padding(.leading, 46)
-                infoRow(icon: "link", title: "生效分享",
-                        value: "\(api.stats?.activeShares ?? 0) 个")
-            }
-            .glassEffect(.regular, in: .rect(cornerRadius: 16))
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
         }
     }
 
@@ -130,25 +87,11 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 7) {
             Text("关于").font(.subheadline.weight(.semibold)).padding(.leading, 4)
             VStack(spacing: 0) {
-                infoRow(icon: "info.circle", title: "版本", value: "1.0.0 · iOS 26")
-                Divider().padding(.leading, 46)
-                Link(destination: URL(string: Config.baseURL)!) {
-                    HStack(spacing: 10) {
-                        Image(systemName: "safari")
-                            .frame(width: 22)
-                            .foregroundStyle(Color.accentColor)
-                        Text("打开网页版")
-                        Spacer()
-                        Image(systemName: "arrow.up.right").font(.caption2).foregroundStyle(.tertiary)
-                    }
-                    .padding(.vertical, 11).padding(.horizontal, 14)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                infoRow(icon: "info.circle", title: "版本", value: "1.0.1 · iOS 26")
             }
-            .glassEffect(.regular, in: .rect(cornerRadius: 16))
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
 
-            Text("卸载 App 会清除所有本地缓存，重要文件请同时在 iCloud 或电脑备份。")
+            Text("卸载 App 会删除全部文件，重要文件请先备份到 iCloud 或电脑。")
                 .font(.caption2).foregroundStyle(.secondary)
                 .padding(.horizontal, 4)
                 .padding(.top, 2)
@@ -166,10 +109,5 @@ struct SettingsView: View {
             Text(value).font(.caption2).foregroundStyle(.secondary)
         }
         .padding(.vertical, 11).padding(.horizontal, 14)
-    }
-
-    private func refreshCache() {
-        cacheSize = LocalStore.shared.cacheSize()
-        cachedCount = LocalStore.shared.cachedCount()
     }
 }

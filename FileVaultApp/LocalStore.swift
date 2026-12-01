@@ -1,8 +1,8 @@
 import Foundation
 
-/// 本地离线缓存层
-/// 文件元数据与二进制文件都存一份到 App 沙盒Documents目录。
-/// 链接失效 / 无网络时，仍可列出、预览、分享已缓存的文件。
+/// 本地文件存储层（本地版的主存储，没有服务器）
+/// 文件元数据与二进制文件都存一份到 App 沙盒 Documents 目录。
+/// 以前缓存过的本地文件（同一目录 + 同一元数据文件）会原样保留。
 final class LocalStore {
 
     static let shared = LocalStore()

@@ -2,7 +2,7 @@ import SwiftUI
 import QuickLook
 import UIKit
 
-/// 文件预览：图片/视频/PDF 等用 QuickLook，本地缓存优先
+/// 文件预览：图片/视频/PDF 等用 QuickLook，读手机本地文件
 struct PreviewView: View {
     let file: FileItem
     @Environment(\.dismiss) private var dismiss
@@ -23,7 +23,7 @@ struct PreviewView: View {
                         Image(systemName: "exclamationmark.triangle")
                             .font(.system(size: 48)).foregroundStyle(Theme.gray)
                         Text(loadError ?? "无法加载文件").font(.headline)
-                        Text("可能是文件未缓存且当前无网络连接")
+                        Text("文件不存在或已被删除")
                             .font(.subheadline).foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                     }
@@ -46,17 +46,12 @@ struct PreviewView: View {
             }
         }
         .task {
-            // 优先本地缓存；没有则从服务器下载（会自动缓存）
-            if let cached = LocalStore.shared.localURL(for: file.id, originalName: file.originalName) as URL?,
-               FileManager.default.fileExists(atPath: cached.path) {
-                localURL = cached
+            // 本地版：只读手机里的文件
+            let url = LocalStore.shared.localURL(for: file.id, originalName: file.originalName)
+            if FileManager.default.fileExists(atPath: url.path) {
+                localURL = url
             } else {
-                do {
-                    _ = try await APIService.shared.fileData(for: file)
-                    localURL = LocalStore.shared.localURL(for: file.id, originalName: file.originalName)
-                } catch {
-                    loadError = error.localizedDescription
-                }
+                loadError = "文件不存在或已被删除"
             }
             isLoading = false
         }

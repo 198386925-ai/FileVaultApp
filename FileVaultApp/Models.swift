@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 /// 文件元数据
 struct FileItem: Codable, Identifiable, Hashable {
@@ -57,51 +58,28 @@ struct FileItem: Codable, Identifiable, Hashable {
     }
 }
 
-/// 分享记录
-struct ShareItem: Codable, Identifiable, Hashable {
-    let id: String
-    let fileId: String
-    let token: String
-    let createdAt: String
-    let expiresAt: String?
-    let accessCount: Int
-    let fileName: String
-    let fileSize: Int64
-    let expired: Bool
-    let url: String?
-
-    var shareURL: String {
-        if let u = url, !u.isEmpty { return u }
-        return "\(Config.baseURL)/s/\(token)?sharecode=\(Config.shareCode)"
+/// 根据文件扩展名推断分类与 MIME 类型（本地版：服务器以前负责分类，现在 App 自己算）
+enum FileTypeHelper {
+    static func category(forExtension ext: String) -> String {
+        switch ext.lowercased() {
+        case "jpg", "jpeg", "png", "gif", "heic", "heif", "webp", "bmp", "tif", "tiff", "svg":
+            return "image"
+        case "mp4", "mov", "m4v", "mkv", "avi", "webm":
+            return "video"
+        case "mp3", "m4a", "wav", "flac", "aac", "ogg", "opus":
+            return "audio"
+        case "pdf", "doc", "docx", "txt", "md", "rtf", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key", "csv":
+            return "document"
+        case "zip", "rar", "7z", "tar", "gz", "bz2":
+            return "archive"
+        case "ipa", "apk":
+            return "app"
+        default:
+            return "other"
+        }
     }
 
-    var formattedSize: String { LocalStore.formatBytes(fileSize) }
-}
-
-/// 存储统计
-struct Stats: Codable {
-    let totalFiles: Int
-    let totalSize: Int64
-    let totalSizeFormatted: String
-    let activeShares: Int
-    let byCategory: [String: Int]
-}
-
-/// 创建分享的返回
-struct ShareCreateResponse: Codable {
-    let success: Bool
-    let share: ShareItem
-    let url: String
-}
-
-/// 上传的返回
-struct UploadResponse: Codable {
-    let success: Bool
-    let files: [FileItem]
-}
-
-/// 通用消息返回
-struct MessageResponse: Codable {
-    let success: Bool?
-    let error: String?
+    static func mimeType(forExtension ext: String) -> String {
+        UTType(filenameExtension: ext.lowercased())?.preferredMIMEType ?? "application/octet-stream"
+    }
 }
