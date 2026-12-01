@@ -99,23 +99,25 @@ final class FileStore: ObservableObject {
         }
     }
 
-    /// 把下载好的数据存为本地文件（同名自动加 " (2)"），返回新建的 FileItem
-    func addLocalFile(data: Data, name: String) -> FileItem {
+    /// 把已下载到临时文件的数据存为本地文件（流式拷，不占内存；同名自动加 " (2)"），返回新建的 FileItem
+    func addLocalFile(from tempURL: URL, name: String) -> FileItem {
         let ext = (name as NSString).pathExtension.lowercased()
         let deduped = dedupedName(name, in: files)
         let id = UUID().uuidString
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let size = (try? FileManager.default.attributesOfItem(atPath: tempURL.path)[.size] as? NSNumber)?.int64Value ?? 0
+        let dest = LocalStore.shared.localURL(for: id, originalName: deduped)
+        try? FileManager.default.copyItem(at: tempURL, to: dest)
         let item = FileItem(
             id: id,
             originalName: deduped,
             storedName: ext.isEmpty ? id : "\(id).\(ext)",
-            size: Int64(data.count),
+            size: size,
             mimeType: FileTypeHelper.mimeType(forExtension: ext),
             uploadedAt: formatter.string(from: Date()),
             category: FileTypeHelper.category(forExtension: ext)
         )
-        LocalStore.shared.saveLocal(fileID: id, originalName: deduped, data: data)
         files.append(item)
         LocalStore.shared.saveMeta(files)
         loadFiles()
@@ -533,49 +535,39 @@ final class BaiduService: @unchecked Sendable {
         }
     }
 
-    private struct BaiduFilemetasResp: Decodable {
-        let errno: Int
-        let info: [BaiduFilemeta]?
-        struct BaiduFilemeta: Decodable {
-            let dlink: String?
+    /// 下载网盘文件到本地（PCS 按路径下载，流式落盘；返回存好的本地文件）
+    /// 不走 filemetas/dlink：filemetas 的 fsids 是 JSON 数组，URLComponents 会把 [ ] 编码成 %5B %5D，
+    /// 百度不认这种写法，回 errno 0 但 info 为空，拿不到 dlink（1.0.4 真机实测失败）。
+    /// PCS 按路径下载是 bypy 的做法，只传普通路径，直接回文件字节。
+    func downloadFile(filename: String) async throws -> FileItem {
+        let tempURL = try await performWithTokenRefresh { token in
+            try await downloadToTempFile(filename: filename, token: token)
         }
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+        return await FileStore.shared.addLocalFile(from: tempURL, name: filename)
     }
 
-    /// 取文件的下载直链（dlink 自带 access_token）
-    private func downloadLink(fsID: Int64) async throws -> URL {
-        try await performWithTokenRefresh { token in
-            var comps = URLComponents(string: "https://pan.baidu.com/rest/2.0/xpan/multimedia")
-            comps?.queryItems = [
-                URLQueryItem(name: "method", value: "filemetas"),
-                URLQueryItem(name: "access_token", value: token),
-                URLQueryItem(name: "fsids", value: "[\(fsID)]"),
-                URLQueryItem(name: "dlink", value: "1"),
-            ]
-            guard let url = comps?.url else { throw BaiduError.invalidURL }
-            let (data, _) = try await URLSession.shared.data(from: url)
-            let resp = try JSONDecoder().decode(BaiduFilemetasResp.self, from: data)
-            if resp.errno == 111 { throw BaiduError.tokenExpired }
-            guard resp.errno == 0 else {
-                throw BaiduError.message("获取下载链接失败（errno \(resp.errno)）")
-            }
-            guard let dlink = resp.info?.first?.dlink, let dlURL = URL(string: dlink) else {
-                throw BaiduError.message("获取下载链接失败")
-            }
-            return dlURL
-        }
-    }
-
-    /// 下载网盘文件的数据（流式读；非会员百度会限速，大文件会慢）
-    func downloadData(fsID: Int64) async throws -> Data {
-        let url = try await downloadLink(fsID: fsID)
+    /// PCS 下载到临时文件（302 跳转由 URLSession 自动跟随；非会员百度会限速，大文件会慢）
+    private func downloadToTempFile(filename: String, token: String) async throws -> URL {
+        var comps = URLComponents(string: "https://d.pcs.baidu.com/rest/2.0/pcs/file")
+        comps?.queryItems = [
+            URLQueryItem(name: "method", value: "download"),
+            URLQueryItem(name: "access_token", value: token),
+            URLQueryItem(name: "path", value: "\(remoteDir)/\(filename)"),
+        ]
+        guard let url = comps?.url else { throw BaiduError.invalidURL }
         var req = URLRequest(url: url)
         req.setValue("pan.baidu.com", forHTTPHeaderField: "User-Agent")
-        let (bytes, _) = try await URLSession.shared.bytes(for: req)
-        var data = Data()
-        for try await chunk in bytes {
-            data.append(chunk)
+        let (tempURL, response) = try await URLSession.shared.download(for: req)
+        if let http = response as? HTTPURLResponse {
+            if http.statusCode == 401 || http.statusCode == 403 {
+                throw BaiduError.tokenExpired
+            }
+            guard (200...299).contains(http.statusCode) else {
+                throw BaiduError.message("下载失败（HTTP \(http.statusCode)）")
+            }
         }
-        return data
+        return tempURL
     }
 
     private struct BaiduDeleteResp: Decodable {

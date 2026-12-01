@@ -23,9 +23,6 @@ struct SettingsView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("设置")
-                        .font(.title.weight(.bold))
-
                     storageCard
                     storageSection
                     baiduCard
@@ -275,7 +272,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 7) {
             Text("关于").font(.subheadline.weight(.semibold)).padding(.leading, 4)
             VStack(spacing: 0) {
-                infoRow(icon: "info.circle", title: "版本", value: "1.0.4 · iOS 26")
+                infoRow(icon: "info.circle", title: "版本", value: "1.0.5 · iOS 26")
             }
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
 
@@ -302,8 +299,6 @@ struct SettingsView: View {
 
 /// 网盘文件列表（/apps/FileVault/）：点一行下载回手机，左滑删除网盘文件
 struct BaiduFilesView: View {
-    @EnvironmentObject var store: FileStore
-
     @State private var items: [BaiduFileItem] = []
     @State private var isLoading = false
     @State private var loadError: String?
@@ -425,8 +420,7 @@ struct BaiduFilesView: View {
         downloadingIDs.insert(item.fs_id)
         Task {
             do {
-                let data = try await BaiduService.shared.downloadData(fsID: item.fs_id)
-                let saved = store.addLocalFile(data: data, name: item.filename)
+                let saved = try await BaiduService.shared.downloadFile(filename: item.filename)
                 downloadingIDs.remove(item.fs_id)
                 toast = "已下载到本地：\(saved.originalName)"
             } catch {
