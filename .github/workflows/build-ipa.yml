@@ -20,7 +20,7 @@ jobs:
       - name: Archive (unsigned)
         run: |
           xcodebuild -project FileVaultApp.xcodeproj \
-            -target FileVaultApp \
+            -scheme FileVaultApp \
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -archivePath ./build/FileVaultApp.xcarchive \
