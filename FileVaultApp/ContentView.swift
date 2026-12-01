@@ -11,8 +11,7 @@ struct ContentView: View {
             }
         }
         // iOS 26 原生：向下滚动时标签栏自动收起
+        // 底栏就是 TabView 系统默认的原生液态玻璃，不改背景、不自绘
         .tabBarMinimizeBehavior(.onScrollDown)
-        // 底栏保持 iOS 26 系统默认液态玻璃，不上毛玻璃、不自绘
-        .toolbarBackgroundVisibility(.visible, for: .tabBar)
     }
 }
