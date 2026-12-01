@@ -14,6 +14,13 @@ struct FileListView: View {
     @State private var renameFile: FileItem?
     @State private var deleteFile: FileItem?
     @State private var toast: String?
+    @State private var sortOrder: SortOrder = .newest
+
+    private enum SortOrder: String, CaseIterable {
+        case newest = "最新在前"
+        case oldest = "最旧在前"
+        case name = "按名称"
+    }
 
     private let filters = [
         ("all", "全部"), ("image", "图片"), ("video", "视频"),
@@ -22,10 +29,18 @@ struct FileListView: View {
     ]
 
     private var filtered: [FileItem] {
-        store.files.filter { f in
+        let list = store.files.filter { f in
             let matchFilter = selectedFilter == "all" || f.category == selectedFilter
             let matchSearch = search.isEmpty || f.originalName.localizedCaseInsensitiveContains(search)
             return matchFilter && matchSearch
+        }
+        switch sortOrder {
+        case .newest:
+            return list.sorted { $0.uploadDate > $1.uploadDate }
+        case .oldest:
+            return list.sorted { $0.uploadDate < $1.uploadDate }
+        case .name:
+            return list.sorted { $0.originalName.localizedStandardCompare($1.originalName) == .orderedAscending }
         }
     }
 
@@ -49,6 +64,17 @@ struct FileListView: View {
             .navigationTitle(Config.appName)
             .searchable(text: $search, prompt: "搜索文件名")
             .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Picker("排序", selection: $sortOrder) {
+                            ForEach(SortOrder.allCases, id: \.self) { order in
+                                Text(order.rawValue).tag(order)
+                            }
+                        }
+                    } label: {
+                        Label("排序", systemImage: "arrow.up.arrow.down")
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         showDocumentPicker = true

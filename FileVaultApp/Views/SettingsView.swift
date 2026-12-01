@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject var store: FileStore
     @State private var showClearConfirm = false
+    @State private var showExportSheet = false
 
     var body: some View {
         NavigationStack {
@@ -20,6 +21,9 @@ struct SettingsView: View {
                 .padding(.bottom, 20)
             }
             .navigationTitle("设置")
+            .sheet(isPresented: $showExportSheet) {
+                ActivityView(items: store.files.map { store.localURL(for: $0) })
+            }
             .alert("清空全部文件", isPresented: $showClearConfirm) {
                 Button("取消", role: .cancel) {}
                 Button("清空", role: .destructive) {
@@ -67,6 +71,18 @@ struct SettingsView: View {
                         value: "\(store.totalFiles) 个 · \(store.totalSizeFormatted)")
                 Divider().padding(.leading, 46)
                 Button {
+                    showExportSheet = true
+                } label: {
+                    Label("导出全部", systemImage: "square.and.arrow.up")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 11)
+                        .padding(.horizontal, 14)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(store.totalFiles == 0)
+                Divider().padding(.leading, 46)
+                Button {
                     showClearConfirm = true
                 } label: {
                     Label("清空全部文件", systemImage: "trash")
@@ -87,7 +103,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 7) {
             Text("关于").font(.subheadline.weight(.semibold)).padding(.leading, 4)
             VStack(spacing: 0) {
-                infoRow(icon: "info.circle", title: "版本", value: "1.0.1 · iOS 26")
+                infoRow(icon: "info.circle", title: "版本", value: "1.0.2 · iOS 26")
             }
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
 

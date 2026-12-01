@@ -22,6 +22,12 @@ final class FileStore: ObservableObject {
 
     func loadFiles() {
         files = LocalStore.shared.loadMeta(FileItem.self) ?? []
+        // 磁盘上已不存在的文件自动清理，列表永远是对的
+        let kept = files.filter { LocalStore.shared.hasLocal(fileID: $0.id, originalName: $0.originalName) }
+        if kept.count != files.count {
+            files = kept
+            LocalStore.shared.saveMeta(files)
+        }
     }
 
     func localURL(for file: FileItem) -> URL {
@@ -40,21 +46,31 @@ final class FileStore: ObservableObject {
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
 
         for (index, url) in urls.enumerated() {
-            let data = try Data(contentsOf: url)
+            // 流式拷文件，不整文件读进内存（大文件也不占内存）
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
             let rawName = url.lastPathComponent
             let ext = (rawName as NSString).pathExtension.lowercased()
             let name = dedupedName(rawName, in: files + imported)
             let id = UUID().uuidString
+            let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+            let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+            let dest = LocalStore.shared.localURL(for: id, originalName: name)
+            do {
+                try FileManager.default.copyItem(at: url, to: dest)
+            } catch {
+                try? FileManager.default.removeItem(at: dest)
+                throw error
+            }
             let item = FileItem(
                 id: id,
                 originalName: name,
                 storedName: ext.isEmpty ? id : "\(id).\(ext)",
-                size: Int64(data.count),
+                size: size,
                 mimeType: FileTypeHelper.mimeType(forExtension: ext),
                 uploadedAt: formatter.string(from: Date()),
                 category: FileTypeHelper.category(forExtension: ext)
             )
-            LocalStore.shared.saveLocal(fileID: id, originalName: name, data: data)
             imported.append(item)
             progress?(Double(index + 1) / Double(urls.count))
         }

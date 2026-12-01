@@ -28,6 +28,13 @@ struct FileItem: Codable, Identifiable, Hashable {
         return df.string(from: date)
     }
 
+    /// 导入时间（用于排序；解析失败时排最后）
+    var uploadDate: Date {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f.date(from: uploadedAt) ?? .distantPast
+    }
+
     var iconName: String {
         switch category {
         case "image": return "photo"
